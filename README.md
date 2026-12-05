@@ -280,7 +280,16 @@ Tapping **End This Leg** (or **Stop Sharing** on its own) avoids that.
   Start Sharing This Leg for a brand-new share — continuing an existing
   share from leg to leg (or day to day on a Trip Plan) keeps building the
   same high/low rather than resetting it, the same way the passcode carries
-  over. Stays hidden until the first elevation reading comes in.
+  over. Stays hidden until the first elevation reading comes in. **Watchers
+  see the same badge too (v2026.12.05)** — same corner of the watch map,
+  same numbers as the driver's own badge, even if the watcher opens the
+  shared link partway through the trip.
+- **Watcher stop/resume alerts** (v2026.12.05) — a toast and spoken alert
+  when the person you're watching has been stopped for 3+ minutes, and
+  again when they start moving. A 🔔/🔕 toggle next to the status line on
+  the watch screen lets you mute just this, separate from voice guidance
+  (which is a driver-only setting). Works off GPS position rather than
+  reported speed, since speed is often missing entirely on phones.
 - **Keeps your screen awake while navigating** — same trick Google Maps and
   other nav apps use, so a phone mounted in the car (especially one set to
   auto-lock on detected motion) doesn't dim or lock mid-drive. Turns on
