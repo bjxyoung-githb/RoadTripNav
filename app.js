@@ -14,7 +14,7 @@
 // alone does NOT guarantee that; see the comment above the stylesheet
 // link in index.html for the full story (this was a real bug, not just a
 // caution: it's why "accept update" could keep doing nothing).
-const APP_VERSION = 'v2026.12.05.3';
+const APP_VERSION = 'v2026.12.05.5';
 
 /* ============================== UTILITIES ============================== */
 
@@ -2737,16 +2737,48 @@ function addFullscreenToggleControl(map, isFullscreen, toggle) {
 
 function toggleMapFullscreen() {
   state.mapFullscreen = !state.mapFullscreen;
+  const entering = state.mapFullscreen;
   document.getElementById('dashboard').classList.toggle('map-fullscreen', state.mapFullscreen);
   // The map's container just changed size via CSS; Leaflet needs to be told
   // so it re-measures and doesn't leave stale/partial tiles at the edges.
-  setTimeout(() => { if (state.map) state.map.invalidateSize(); }, 50);
+  setTimeout(() => {
+    if (!state.map) return;
+    state.map.invalidateSize();
+    // Tapping Full Map is itself a "let me actually look at the map" signal
+    // — if the view had earlier been left panned away from the driver's own
+    // position (state.followMe false, from a manual drag before going
+    // full-screen), snap back to centered-and-following right now instead
+    // of opening full-screen on a stale, off-center view with the only way
+    // back being a Recenter button that may be easy to miss. Same reset
+    // the button's own tap does (see addRecenterControl()). Only on the
+    // way IN — exiting full-screen leaves whatever view was already there.
+    if (entering) {
+      state.followMe = true;
+      if (state.recenterBtnDiv) state.recenterBtnDiv.classList.add('hidden');
+      if (state.loc) state.map.panTo([state.loc.lat, state.loc.lon], { animate: false });
+    }
+  }, 50);
 }
 
 function toggleWatchFullscreen() {
   state.watch.fullscreen = !state.watch.fullscreen;
+  const entering = state.watch.fullscreen;
   document.getElementById('watchScreen').classList.toggle('watch-fullscreen', state.watch.fullscreen);
-  setTimeout(() => { if (state.watch.map) state.watch.map.invalidateSize(); }, 50);
+  setTimeout(() => {
+    if (!state.watch.map) return;
+    state.watch.map.invalidateSize();
+    // Same reasoning as toggleMapFullscreen() above — a watcher who'd
+    // panned/pinched away from the traveler's position before tapping Full
+    // Map shouldn't land on that same stale, off-center view full-screen,
+    // with no obvious way back (see the recenter-btn safe-area note in
+    // style.css — easy to miss once the map runs edge-to-edge).
+    if (entering) {
+      state.watch.followMe = true;
+      if (state.watch.recenterBtnDiv) state.watch.recenterBtnDiv.classList.add('hidden');
+      const ll = state.watch.liveMarker && state.watch.liveMarker.getLatLng();
+      if (ll) state.watch.map.panTo(ll, { animate: false });
+    }
+  }, 50);
 }
 
 function layerControlLabel() {
@@ -4815,6 +4847,24 @@ function saveViewerName(name) {
   try { localStorage.setItem(LS_VIEWER_NAME, name); } catch (e) { /* localStorage unavailable — just means re-typing the name next time */ }
 }
 
+// Speed/direction is tap-to-reveal on the traveler's own marker rather than
+// an always-visible label (see liveMarkerStatusText()'s comment for why),
+// which is nicer to look at but easy to never discover — the 'map-watch'
+// Help panel mentions it, but almost nobody taps Help unprompted. Rather
+// than something a watcher has to go looking for, the marker's popup is
+// auto-opened (then closed again after a few seconds) the very first time
+// it appears — see renderWatchTrip() — so the "tap it for speed/direction"
+// behavior demonstrates itself once, the first time anyone on this device
+// ever watches a trip, rather than needing to be read about or re-shown on
+// every single trip afterward.
+const LS_SEEN_MARKER_TIP = 'rtnav_seen_marker_tip_v1';
+function hasSeenMarkerTip() {
+  try { return localStorage.getItem(LS_SEEN_MARKER_TIP) === '1'; } catch (e) { return false; }
+}
+function markMarkerTipSeen() {
+  try { localStorage.setItem(LS_SEEN_MARKER_TIP, '1'); } catch (e) { /* worst case: the demo just repeats next time */ }
+}
+
 function wireViewerMessageBox() {
   const nameInput = document.getElementById('watchNameInput');
   const msgInput = document.getElementById('watchMessageInput');
@@ -5477,6 +5527,21 @@ function renderWatchTrip() {
       state.watch.liveMarker = L.marker(ll, { icon })
         .bindPopup(statusText)
         .addTo(map);
+      // First live marker this device has ever seen, on any trip — show,
+      // don't just tell, that it's tappable (see hasSeenMarkerTip()'s
+      // comment above). A toast alone is easy to read without connecting
+      // it to the actual marker; popping the real popup open for a few
+      // seconds makes the connection unmistakable.
+      if (!hasSeenMarkerTip()) {
+        markMarkerTipSeen();
+        toast('💡 Tip: tap the traveler\'s marker any time for their speed & direction.', 6000);
+        setTimeout(() => {
+          if (state.watch.liveMarker) state.watch.liveMarker.openPopup();
+        }, 600); // let the map/toast settle first so the popup isn't fighting for attention
+        setTimeout(() => {
+          if (state.watch.liveMarker) state.watch.liveMarker.closePopup();
+        }, 5600);
+      }
     } else {
       state.watch.liveMarker.setLatLng(ll);
       state.watch.liveMarker.setIcon(icon);
