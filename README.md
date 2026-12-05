@@ -290,6 +290,21 @@ Tapping **End This Leg** (or **Stop Sharing** on its own) avoids that.
   the watch screen lets you mute just this, separate from voice guidance
   (which is a driver-only setting). Works off GPS position rather than
   reported speed, since speed is often missing entirely on phones.
+- **Full-screen auto-recenters now** (v2026.12.05) — on both the driver's
+  own map and a watcher's, tapping ⛶ Full Map snaps back to
+  centered-and-following right away if the view had earlier been panned
+  away from the live position, instead of opening full-screen on a stale,
+  off-center view with only a Recenter button to get back — one that, in
+  full-screen specifically, could end up crammed into the very corner of
+  the screen (a phone's home-indicator/gesture-nav area) with no margin.
+  That corner now reserves safe-area space too, so it's never hidden under
+  that.
+- **Tap-the-marker tip** (v2026.12.05) — tapping the traveler's own marker
+  on the watch map shows their current speed and direction, but that's easy
+  to never discover on your own. The very first time any watcher ever sees
+  a live marker on a given device, its popup now opens on its own for a few
+  seconds (with a toast pointing it out) to demonstrate it — just once per
+  device, ever, not on every trip.
 - **Keeps your screen awake while navigating** — same trick Google Maps and
   other nav apps use, so a phone mounted in the car (especially one set to
   auto-lock on detected motion) doesn't dim or lock mid-drive. Turns on
