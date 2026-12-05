@@ -14,7 +14,7 @@
 // alone does NOT guarantee that; see the comment above the stylesheet
 // link in index.html for the full story (this was a real bug, not just a
 // caution: it's why "accept update" could keep doing nothing).
-const APP_VERSION = 'v2026.11.26.3';
+const APP_VERSION = 'v2026.12.05.3';
 
 /* ============================== UTILITIES ============================== */
 
@@ -283,6 +283,13 @@ function forgetOwnTrip(pin) {
 function loadSettings() {
   const defaults = {
     orsKey: '', googleMapsKey: '', rangeMiles: null, breakMinutes: 120, voiceEnabled: false,
+    // Watcher-side "stopped for 3+ minutes / moving again" voice alerts —
+    // see updateWatchMotionTracking()/speakForWatcher(). On by default
+    // (unlike voiceEnabled above) since this is the whole point of a
+    // feature someone explicitly asked for; the 🔔 toggle on the watch
+    // screen (wireWatchAnnounceToggle()) lets any one watcher's device mute
+    // just this without touching driver-side voice guidance at all.
+    watchAnnounceStops: true,
     locationSource: 'device', // 'device' (this device's own GPS, default) | 'relay' (phone via local relay, for PCs without GPS)
     relayUrl: '',
     // Route preference — see calcRouteWithPreference():
@@ -395,7 +402,7 @@ const state = {
   tzTrack: { confirmed: null, candidate: null, candidateMiles: 0, lastLoc: null },
   fb: null, // {app, auth, db, uid} once Firebase is configured and signed in
   share: { active: false, pin: null, ownerUid: null, unsubEvents: null, unsubViewers: null, unsubMessages: null, viewerCount: 0, events: [], messages: [], messagesLoaded: false, lastPushAt: 0, lastPushLoc: null, paused: false, pausedAt: 0, pausedLoc: null, routeDirty: false, lastReplySent: null }, // lastReplySent: {toName,text,sentAt} — see sendDriverReply()/renderViewerMessages()
-  watch: { pin: null, trip: null, events: [], unsubTrip: null, unsubEvents: null, presenceInterval: null, presenceUid: null, map: null, routeLine: null, liveMarker: null, eventMarkers: {}, weatherFetchedAt: 0, weatherLoc: null, peaksFetchedAt: 0, peaksLoc: null, fullscreen: false, etaTapMarker: null, unsubReplies: null, replies: [], repliesLoaded: false, itineraryLine: null, overnightMarkers: [], itineraryDrawn: false },
+  watch: { pin: null, trip: null, events: [], unsubTrip: null, unsubEvents: null, presenceInterval: null, presenceUid: null, map: null, routeLine: null, liveMarker: null, eventMarkers: {}, weatherFetchedAt: 0, weatherLoc: null, peaksFetchedAt: 0, peaksLoc: null, fullscreen: false, etaTapMarker: null, unsubReplies: null, replies: [], repliesLoaded: false, itineraryLine: null, overnightMarkers: [], itineraryDrawn: false, motion: null, elevRangeDiv: null },
 };
 
 /* ============================== ROUTE-SAMPLE MARKERS CLEANUP ============================== */
@@ -1953,8 +1960,14 @@ function speakChunksSequentially(chunks, i, gen) {
   }
 }
 
-function speak(text) {
-  if (!voiceSupported() || !state.settings.voiceEnabled) return;
+// The actual speech-synthesis engine, shared by speak() (driver turn-by-turn
+// guidance, gated on state.settings.voiceEnabled) and speakForWatcher()
+// (watcher stop/resume alerts, gated on its own separate
+// state.settings.watchAnnounceStops — see updateWatchMotionTracking()).
+// Pulled out so both call sites get the exact same chunking/nudge/failure-
+// reporting behavior without duplicating it; callers are responsible for
+// checking voiceSupported() and whichever setting applies to them first.
+function speakRaw(text) {
   try {
     speechGeneration++;
     const myGen = speechGeneration;
@@ -1967,6 +1980,22 @@ function speak(text) {
     // racing with that cancel().
     setTimeout(() => speakChunksSequentially(chunks, 0, myGen), 30);
   } catch (e) { reportVoiceFailure(e && e.message); }
+}
+
+function speak(text) {
+  if (!voiceSupported() || !state.settings.voiceEnabled) return;
+  speakRaw(text);
+}
+
+// Separate on/off switch from the driver's voiceEnabled above — a watcher
+// who's just opened a shared link has never touched the driver's "enable
+// voice guidance" setting (and shouldn't need to), so gating stop/resume
+// alerts on that same flag would mean they silently never fire for anyone
+// who hasn't also driven with this app. See wireWatchAnnounceToggle() for
+// the on-screen toggle and updateWatchMotionTracking() for what triggers this.
+function speakForWatcher(text) {
+  if (!voiceSupported() || !state.settings.watchAnnounceStops) return;
+  speakRaw(text);
 }
 
 // Unlocks audio on browsers (notably iOS Safari) that require the first
@@ -2648,6 +2677,41 @@ function updateElevationRangeBadge() {
   div.innerText = `⛰ ${r.high.toLocaleString()} / ${r.low.toLocaleString()} ft`;
 }
 
+// Same badge, mirrored on a viewer's watch map — previously this was
+// driver-only, so a watcher only ever saw the traveler's single current
+// elevation, never a running high/low. trip.elevRange is the driver's own
+// running value, sent along on every location push (see
+// maybePushShareLocation()) so it matches the driver's badge exactly, even
+// for a watcher who opens the link partway through the trip — not just
+// whatever's happened since they joined. A separate
+// state.watch.elevRangeDiv rather than reusing the driver's, since the two
+// maps are entirely independent.
+function addWatchElevationRangeControl(map) {
+  const ElevationRangeControl = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd: function () {
+      const div = L.DomUtil.create('div', 'leaflet-bar map-toggle-btn elev-range-btn hidden');
+      div.title = "This trip's elevation range so far";
+      state.watch.elevRangeDiv = div;
+      return div;
+    },
+  });
+  new ElevationRangeControl().addTo(map);
+}
+
+// Called from renderWatchTrip() on every snapshot update. Older shared
+// trips (started before trip.elevRange existed) simply have no such field
+// at all — treated the same as {high:null, low:null}, so the badge just
+// stays hidden rather than showing anything wrong.
+function updateWatchElevationRangeBadge(trip) {
+  const div = state.watch.elevRangeDiv;
+  if (!div) return;
+  const r = (trip && trip.elevRange) || {};
+  if (r.high == null || r.low == null) { div.classList.add('hidden'); return; }
+  div.classList.remove('hidden');
+  div.innerText = `⛰ ${r.high.toLocaleString()} / ${r.low.toLocaleString()} ft`;
+}
+
 // Shared by both the driver's own map and a viewer's watch map — a small
 // on-map control that expands the map to fill the screen and hides
 // everything else, then flips back. `isFullscreen`/`toggle` let each map
@@ -2978,6 +3042,13 @@ async function startSharing() {
         routeCoords,
         totalMiles: state.route.totalDist,
         lastLocation: state.loc ? { lat: state.loc.lat, lon: state.loc.lon, heading: state.loc.heading, speed: state.loc.speed, elevationFt: currentElevationFt(), updatedAt: Date.now() } : null,
+        // A brand-new share is a brand-new trip for the high/low badge too —
+        // written as the fresh { null, null } it's about to become locally
+        // (see the state.elevRange reset a few lines below) rather than
+        // whatever this device's own running value happened to be a moment
+        // ago, so a share that's continuing from a prior leg doesn't open
+        // with a stale range left over from before Start Sharing was tapped.
+        elevRange: { high: null, low: null },
       };
       // Part of a multi-day trip plan (see calculateTripPlan()) — include
       // the whole plan so a watcher sees every day's route and overnight
@@ -3127,6 +3198,13 @@ function maybePushShareLocation() {
   const payload = {
     lastLocation: { lat: state.loc.lat, lon: state.loc.lon, heading: state.loc.heading, speed: state.loc.speed, elevationFt: currentElevationFt(), updatedAt: now },
     updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+    // Same running high/low the driver's own ⛰ map badge shows (see
+    // addElevationRangeControl()/updateElevationRangeBadge()) — sent along
+    // on every push, not just when it changes, so a watcher who opens the
+    // link partway through sees the trip's real high/low from the start
+    // rather than just whatever's happened since they joined. Two numbers,
+    // negligible cost to include every time.
+    elevRange: state.elevRange,
   };
   // If the route was just recalculated (a reroute), send the fresh polyline
   // along too — otherwise anyone watching would keep seeing the *old* route
@@ -4690,6 +4768,33 @@ function wireWatchScreen() {
   pinInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') goBtn.click(); });
 
   wireViewerMessageBox();
+  wireWatchAnnounceToggle();
+}
+
+// The 🔔/🔕 toggle next to the watch-screen status line — lets this one
+// watcher mute just the stop/resume alerts (see updateWatchMotionTracking())
+// without touching the driver-side voice guidance toggle at all, since
+// they're separate settings (watchAnnounceStops vs. voiceEnabled).
+function wireWatchAnnounceToggle() {
+  const btn = document.getElementById('watchAnnounceToggleBtn');
+  if (!btn) return;
+  const render = () => {
+    const on = !!state.settings.watchAnnounceStops;
+    btn.textContent = on ? '🔔' : '🔕';
+    btn.title = (on ? 'On — ' : 'Off — ') + 'announce when they stop for 3+ minutes and when they start moving again. Tap to ' + (on ? 'mute' : 'unmute') + '.';
+  };
+  btn.addEventListener('click', () => {
+    state.settings.watchAnnounceStops = !state.settings.watchAnnounceStops;
+    saveSettings(state.settings);
+    render();
+    toast(state.settings.watchAnnounceStops ? 'Stop/resume alerts on.' : 'Stop/resume alerts muted.', 2500);
+    // Same reasoning as unlockVoice() for the driver's own toggle — arms
+    // audio on browsers (iOS Safari) that require the first speechSynthesis
+    // call to originate from a direct tap, so the FIRST real alert later
+    // isn't the one silently eaten by that restriction.
+    if (state.settings.watchAnnounceStops) unlockVoice();
+  });
+  render();
 }
 
 // Lets family send a short message to the driver from the watch screen —
@@ -4951,6 +5056,7 @@ function stopWatching() {
   state.watch.itineraryLine = null; // destroyed along with the map above
   state.watch.overnightMarkers = []; // destroyed along with the map above
   state.watch.itineraryDrawn = false;
+  state.watch.motion = null; // see updateWatchMotionTracking() — fresh stop timer for whatever's watched next
   state.watch.fullscreen = false;
   document.getElementById('watchScreen').classList.remove('watch-fullscreen');
   const itinPanel = document.getElementById('watchItineraryPanel');
@@ -5113,6 +5219,7 @@ function initWatchMap() {
   map.on('click', (e) => { handleWatchMapTapForEta(e.latlng.lat, e.latlng.lng); });
 
   addMapHelpControl(map, 'map-watch');
+  addWatchElevationRangeControl(map);
 }
 
 // Finds the sample point in a shared route (as produced by
@@ -5197,10 +5304,80 @@ function renderWatchStatus(msg) {
   if (el) el.textContent = msg;
 }
 
+/* ============================== WATCHER STOP/RESUME ALERTS ============================== */
+
+// How far the traveler's reported position has to drift from where a
+// possible stop started before it counts as "actually moved again" rather
+// than GPS jitter while parked. coords.speed (used by the driver's own
+// speedMph displays elsewhere) is frequently null — many phones, iOS
+// Safari especially, just don't report it — so a speed-based check would
+// silently never fire for a lot of watchers. Comparing position to a fixed
+// anchor point instead works off the same lat/lon every device already
+// sends on every update, regardless of whether speed ever came through.
+// ~0.03 mi (about 160 ft) is generous enough to absorb an ordinary parked
+// GPS wander without mistaking it for leaving.
+const WATCH_STOP_RADIUS_MI = 0.03;
+const WATCH_STOP_ANNOUNCE_MS = 3 * 60 * 1000; // 3 minutes, per the ask
+
+function announceWatchMotion(trip, stopped) {
+  const who = trip.legLabel ? `"${trip.legLabel}"` : 'The trip you\'re watching';
+  if (stopped) {
+    toast(`🛑 ${who} has been stopped for 3+ minutes.`, 8000);
+    speakForWatcher("They've been stopped for a few minutes.");
+  } else {
+    toast(`🚗 ${who} is moving again.`, 5000);
+    speakForWatcher("They're moving again.");
+  }
+}
+
+// Called on every watch-side snapshot update (see renderWatchTrip()).
+// Tracks a single "anchor" fix — the position where the current possible
+// stop started — and compares each new fix against it rather than against
+// the previous fix, so a string of tiny jittery deltas that each stay under
+// the radius can't quietly accumulate into a false "moved." Only a fix that
+// actually lands outside WATCH_STOP_RADIUS_MI of the anchor resets it.
+function updateWatchMotionTracking(trip) {
+  const m = state.watch.motion || (state.watch.motion = { anchor: null, announced: false });
+  const loc = trip.lastLocation;
+
+  // Nothing to track while the trip isn't live, or the traveler has
+  // explicitly paused sharing for the night (that already shows its own
+  // "🌙 Taking a break" status — piling a "stopped" alert on top of a stop
+  // the watcher already knows about, and was told about, would just be
+  // noise) — reset so a fresh stop timer starts once driving resumes.
+  if (!trip.active || trip.paused || !loc || typeof loc.lat !== 'number' || typeof loc.lon !== 'number') {
+    m.anchor = null;
+    m.announced = false;
+    return;
+  }
+
+  const fixAt = typeof loc.updatedAt === 'number' ? loc.updatedAt : Date.now();
+
+  if (!m.anchor) {
+    m.anchor = { lat: loc.lat, lon: loc.lon, at: fixAt };
+    return;
+  }
+
+  const movedMiles = haversineMiles(m.anchor.lat, m.anchor.lon, loc.lat, loc.lon);
+  if (movedMiles > WATCH_STOP_RADIUS_MI) {
+    const wasAnnounced = m.announced;
+    m.anchor = { lat: loc.lat, lon: loc.lon, at: fixAt };
+    m.announced = false;
+    if (wasAnnounced) announceWatchMotion(trip, false);
+    return;
+  }
+
+  if (!m.announced && (fixAt - m.anchor.at) >= WATCH_STOP_ANNOUNCE_MS) {
+    m.announced = true;
+    announceWatchMotion(trip, true);
+  }
+}
+
 function renderWatchTrip() {
   const trip = state.watch.trip;
   if (!trip) return;
   const map = state.watch.map;
+  updateWatchMotionTracking(trip);
 
   // The traveler's chosen name for this trip/leg (optional — see "Label
   // this leg" on their setup screen, and the ✏️ rename button on their
@@ -5226,6 +5403,7 @@ function renderWatchTrip() {
     const ef = trip.lastLocation && typeof trip.lastLocation.elevationFt === 'number' ? trip.lastLocation.elevationFt : null;
     elevEl.textContent = ef != null ? `⛰ Traveler's current elevation: ${ef.toLocaleString()} ft` : '';
   }
+  updateWatchElevationRangeBadge(trip);
 
   // Part of a multi-day trip plan (see calculateTripPlan()/startSharing()):
   // a light, dashed overview of the WHOLE planned route, plus a marker at
@@ -5814,7 +5992,14 @@ function wireSettingsModal() {
     if (locationSettingChanged) startLocationSource();
   });
 
-  if (!state.settings.orsKey) {
+  // Don't auto-open Settings for someone who tapped a shared watch link
+  // (see getAutoWatchPinFromUrl()/watchTripFromLink() in init()) — a pure
+  // viewer never needs an ORS key (they're not calculating a route, just
+  // watching someone else's), so popping Settings in their face the
+  // instant they open the link they were sent is pure confusion, not
+  // something that's actually blocking them from anything. Only prompt
+  // for it when this load is someone setting up their OWN trip.
+  if (!state.settings.orsKey && !getAutoWatchPinFromUrl()) {
     setTimeout(openModal, 400);
   }
 }
